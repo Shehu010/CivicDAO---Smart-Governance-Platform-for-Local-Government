@@ -5,11 +5,13 @@
 (define-constant ERR-ALREADY-VOTED (err u103))
 (define-constant ERR-PROPOSAL-EXPIRED (err u104))
 (define-constant ERR-MILESTONE-NOT-FOUND (err u105))
+(define-constant ERR-REPUTATION-TOO-LOW (err u106))
 
 ;; Define data variables
 (define-data-var total-proposals uint u0)
 (define-data-var min-voting-period uint u144) ;; ~24 hours in blocks
 (define-data-var quorum-threshold uint u500) ;; 50.0%
+(define-data-var min-reputation-threshold uint u100)
 
 ;; Define data maps
 (define-map proposals
@@ -51,17 +53,39 @@
     }
 )
 
+(define-map reputation-scores
+    { address: principal }
+    {
+        score: uint,
+        proposals-submitted: uint,
+        proposals-passed: uint,
+        votes-cast: uint,
+        last-activity-block: uint
+    }
+)
+
 ;; Core functions
 (define-public (register-stakeholder (voting-power uint))
     (let
         ((caller tx-sender))
-        (ok (map-set stakeholders
+        (map-set stakeholders
             { address: caller }
             {
                 verified: true,
                 voting-power: voting-power
             }
-        ))
+        )
+        (map-set reputation-scores
+            { address: caller }
+            {
+                score: u100,
+                proposals-submitted: u0,
+                proposals-passed: u0,
+                votes-cast: u0,
+                last-activity-block: stacks-block-height
+            }
+        )
+        (ok true)
     )
 )
 
@@ -71,10 +95,11 @@
          (new-id (+ (var-get total-proposals) u1))
 
 
-         (start-block block-height)
-         (end-block (+ block-height (var-get min-voting-period))))
+         (start-block stacks-block-height)
+         (end-block (+ stacks-block-height (var-get min-voting-period))))
         
         (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (asserts! (>= (get-reputation-score caller) (var-get min-reputation-threshold)) ERR-REPUTATION-TOO-LOW)
         
         (map-set proposals
             { proposal-id: new-id }
@@ -91,6 +116,7 @@
                 milestones: milestone-count
             }
         )
+        (update-reputation-submission caller)
         (var-set total-proposals new-id)
         (ok new-id)
     )
@@ -114,6 +140,7 @@
             (add-yes-votes proposal-id voter-power)
             (add-no-votes proposal-id voter-power)
         )
+        (update-reputation-voting caller)
         (ok true)
     )
 )
@@ -154,12 +181,46 @@
     (get voting-power (map-get? stakeholders { address: address }))
 )
 
+(define-read-only (get-reputation-score (address principal))
+    (default-to u0 (get score (map-get? reputation-scores { address: address })))
+)
+
+(define-read-only (get-reputation-stats (address principal))
+    (map-get? reputation-scores { address: address })
+)
+
+(define-public (finalize-proposal (proposal-id uint))
+    (let
+        ((caller tx-sender)
+         (proposal (unwrap! (get-proposal proposal-id) ERR-PROPOSAL-NOT-FOUND)))
+        
+        (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (asserts! (> stacks-block-height (get end-block proposal)) ERR-PROPOSAL-EXPIRED)
+        
+        (let ((total-votes (+ (get yes-votes proposal) (get no-votes proposal)))
+              (passed (> (get yes-votes proposal) (get no-votes proposal))))
+            
+            (map-set proposals
+                { proposal-id: proposal-id }
+                (merge proposal { status: (if passed "passed" "rejected") })
+            )
+            
+            (if passed
+                (update-reputation-success (get proposer proposal))
+                true
+            )
+            
+            (ok passed)
+        )
+    )
+)
+
 ;; Private functions
 (define-private (is-active-proposal (proposal-id uint))
     (let ((proposal (unwrap! (get-proposal proposal-id) false)))
         (and
             (is-eq (get status proposal) "active")
-            (<= block-height (get end-block proposal))
+            (<= stacks-block-height (get end-block proposal))
         )
     )
 )
@@ -182,6 +243,57 @@
         (map-set proposals
             { proposal-id: proposal-id }
             (merge proposal { no-votes: (+ (get no-votes proposal) amount) })
+        )
+    )
+)
+
+(define-private (update-reputation-submission (address principal))
+    (let ((current-rep (default-to 
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address }))))
+        (map-set reputation-scores
+            { address: address }
+            (merge current-rep 
+                { 
+                    score: (+ (get score current-rep) u10),
+                    proposals-submitted: (+ (get proposals-submitted current-rep) u1),
+                    last-activity-block: stacks-block-height 
+                }
+            )
+        )
+    )
+)
+
+(define-private (update-reputation-voting (address principal))
+    (let ((current-rep (default-to 
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address }))))
+        (map-set reputation-scores
+            { address: address }
+            (merge current-rep 
+                { 
+                    score: (+ (get score current-rep) u5),
+                    votes-cast: (+ (get votes-cast current-rep) u1),
+                    last-activity-block: stacks-block-height 
+                }
+            )
+        )
+    )
+)
+
+(define-private (update-reputation-success (address principal))
+    (let ((current-rep (default-to 
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address }))))
+        (map-set reputation-scores
+            { address: address }
+            (merge current-rep 
+                { 
+                    score: (+ (get score current-rep) u50),
+                    proposals-passed: (+ (get proposals-passed current-rep) u1),
+                    last-activity-block: stacks-block-height 
+                }
+            )
         )
     )
 )
