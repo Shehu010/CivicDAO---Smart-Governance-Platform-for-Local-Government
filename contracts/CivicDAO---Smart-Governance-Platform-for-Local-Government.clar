@@ -6,6 +6,8 @@
 (define-constant ERR-PROPOSAL-EXPIRED (err u104))
 (define-constant ERR-MILESTONE-NOT-FOUND (err u105))
 (define-constant ERR-REPUTATION-TOO-LOW (err u106))
+(define-constant REPUTATION_DECAY_RATE u1)
+(define-constant REPUTATION_DECAY_PERIOD u1000)
 
 ;; Define data variables
 (define-data-var total-proposals uint u0)
@@ -26,7 +28,8 @@
         status: (string-ascii 20),
         yes-votes: uint,
         no-votes: uint,
-        milestones: uint
+        milestones: uint,
+        category: (string-ascii 50)
     }
 )
 
@@ -63,6 +66,150 @@
         last-activity-block: uint
     }
 )
+(define-map delegations
+     { delegator: principal }
+     { delegate: principal }
+ )
+
+(define-data-var total-comments uint u0)
+
+(define-map comments
+    { comment-id: uint }
+    {
+        proposal-id: uint,
+        commenter: principal,
+        content: (string-ascii 300),
+        timestamp: uint
+    }
+)
+
+;; Read-only functions
+(define-read-only (get-proposal (proposal-id uint))
+    (map-get? proposals { proposal-id: proposal-id })
+)
+
+(define-read-only (get-milestone (proposal-id uint) (milestone-id uint))
+    (map-get? milestones { proposal-id: proposal-id, milestone-id: milestone-id })
+)
+
+(define-read-only (get-vote (proposal-id uint) (voter principal))
+    (map-get? votes { proposal-id: proposal-id, voter: voter })
+)
+
+(define-read-only (is-stakeholder (address principal))
+    (default-to false (get verified (map-get? stakeholders { address: address })))
+)
+
+(define-read-only (get-voting-power (address principal))
+    (get voting-power (map-get? stakeholders { address: address }))
+)
+
+(define-read-only (get-reputation-score (address principal))
+    (let ((rep-data (default-to
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address })))
+         (base-score (get score rep-data))
+         (last-block (get last-activity-block rep-data))
+         (blocks-passed (- stacks-block-height last-block))
+         (decay-amount (/ (* blocks-passed REPUTATION_DECAY_RATE) REPUTATION_DECAY_PERIOD))
+         (decayed-score (if (> decay-amount base-score) u0 (- base-score decay-amount))))
+        decayed-score
+    )
+)
+
+(define-read-only (get-reputation-stats (address principal))
+    (map-get? reputation-scores { address: address })
+)
+(define-read-only (get-delegation (delegator principal))
+    (map-get? delegations { delegator: delegator })
+)
+
+(define-read-only (get-comment (comment-id uint))
+    (map-get? comments { comment-id: comment-id })
+)
+
+;; Private functions
+(define-private (is-active-proposal (proposal-id uint))
+    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
+        (and
+            (is-eq (get status proposal) "active")
+            (<= stacks-block-height (get end-block proposal))
+        )
+    )
+)
+
+(define-private (has-voted (proposal-id uint) (voter principal))
+    (is-some (get-vote proposal-id voter))
+)
+
+(define-private (add-yes-votes (proposal-id uint) (amount uint))
+    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
+        (map-set proposals
+            { proposal-id: proposal-id }
+            (merge proposal { yes-votes: (+ (get yes-votes proposal) amount) })
+        )
+    )
+)
+
+(define-private (add-no-votes (proposal-id uint) (amount uint))
+    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
+        (map-set proposals
+            { proposal-id: proposal-id }
+            (merge proposal { no-votes: (+ (get no-votes proposal) amount) })
+        )
+    )
+)
+
+(define-private (update-reputation-submission (address principal))
+    (let ((current-rep (default-to
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address }))))
+        (map-set reputation-scores
+            { address: address }
+            (merge current-rep
+                {
+                    score: (+ (get score current-rep) u10),
+                    proposals-submitted: (+ (get proposals-submitted current-rep) u1),
+                    last-activity-block: stacks-block-height
+                }
+            )
+        )
+    )
+)
+
+(define-private (update-reputation-voting (address principal))
+    (let ((current-rep (default-to
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address }))))
+        (map-set reputation-scores
+            { address: address }
+            (merge current-rep
+                {
+                    score: (+ (get score current-rep) u5),
+                    votes-cast: (+ (get votes-cast current-rep) u1),
+                    last-activity-block: stacks-block-height
+                }
+            )
+        )
+    )
+)
+
+(define-private (update-reputation-success (address principal))
+    (let ((current-rep (default-to
+            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
+            (map-get? reputation-scores { address: address }))))
+        (map-set reputation-scores
+            { address: address }
+            (merge current-rep
+                {
+                    score: (+ (get score current-rep) u50),
+                    proposals-passed: (+ (get proposals-passed current-rep) u1),
+                    last-activity-block: stacks-block-height
+                }
+            )
+        )
+    )
+)
 
 ;; Core functions
 (define-public (register-stakeholder (voting-power uint))
@@ -89,7 +236,7 @@
     )
 )
 
-(define-public (submit-proposal (title (string-ascii 100)) (description (string-ascii 500)) (amount uint) (milestone-count uint))
+(define-public (submit-proposal (title (string-ascii 100)) (description (string-ascii 500)) (amount uint) (milestone-count uint) (category (string-ascii 50)))
     (let
         ((caller tx-sender)
          (new-id (+ (var-get total-proposals) u1))
@@ -113,7 +260,8 @@
                 status: "active",
                 yes-votes: u0,
                 no-votes: u0,
-                milestones: milestone-count
+                milestones: milestone-count,
+                category: category
             }
         )
         (update-reputation-submission caller)
@@ -160,35 +308,6 @@
     )
 )
 
-;; Read-only functions
-(define-read-only (get-proposal (proposal-id uint))
-    (map-get? proposals { proposal-id: proposal-id })
-)
-
-(define-read-only (get-milestone (proposal-id uint) (milestone-id uint))
-    (map-get? milestones { proposal-id: proposal-id, milestone-id: milestone-id })
-)
-
-(define-read-only (get-vote (proposal-id uint) (voter principal))
-    (map-get? votes { proposal-id: proposal-id, voter: voter })
-)
-
-(define-read-only (is-stakeholder (address principal))
-    (default-to false (get verified (map-get? stakeholders { address: address })))
-)
-
-(define-read-only (get-voting-power (address principal))
-    (get voting-power (map-get? stakeholders { address: address }))
-)
-
-(define-read-only (get-reputation-score (address principal))
-    (default-to u0 (get score (map-get? reputation-scores { address: address })))
-)
-
-(define-read-only (get-reputation-stats (address principal))
-    (map-get? reputation-scores { address: address })
-)
-
 (define-public (finalize-proposal (proposal-id uint))
     (let
         ((caller tx-sender)
@@ -209,91 +328,87 @@
                 (update-reputation-success (get proposer proposal))
                 true
             )
-            
+
             (ok passed)
         )
     )
 )
 
-;; Private functions
-(define-private (is-active-proposal (proposal-id uint))
-    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
-        (and
-            (is-eq (get status proposal) "active")
-            (<= stacks-block-height (get end-block proposal))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+(define-public (delegate-voting-power (delegate principal))
+    (let
+        ((caller tx-sender))
+        (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (asserts! (is-stakeholder delegate) ERR-NOT-AUTHORIZED)
+        (map-set delegations
+            { delegator: caller }
+            { delegate: delegate }
         )
+        (ok true)
     )
 )
 
-(define-private (has-voted (proposal-id uint) (voter principal))
-    (is-some (get-vote proposal-id voter))
+(define-public (revoke-delegation)
+    (let
+        ((caller tx-sender))
+        (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (map-delete delegations
+             { delegator: caller }
+         )
+         (ok true)
+     )
 )
 
-(define-private (add-yes-votes (proposal-id uint) (amount uint))
-    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
-        (map-set proposals
-            { proposal-id: proposal-id }
-            (merge proposal { yes-votes: (+ (get yes-votes proposal) amount) })
+(define-public (submit-comment (proposal-id uint) (content (string-ascii 300)))
+    (let
+        ((caller tx-sender)
+         (new-id (+ (var-get total-comments) u1)))
+        (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (asserts! (is-some (get-proposal proposal-id)) ERR-PROPOSAL-NOT-FOUND)
+        (map-set comments
+            { comment-id: new-id }
+            {
+                proposal-id: proposal-id,
+                commenter: caller,
+                content: content,
+                timestamp: stacks-block-height
+            }
         )
-    )
-)
-
-(define-private (add-no-votes (proposal-id uint) (amount uint))
-    (let ((proposal (unwrap! (get-proposal proposal-id) false)))
-        (map-set proposals
-            { proposal-id: proposal-id }
-            (merge proposal { no-votes: (+ (get no-votes proposal) amount) })
-        )
-    )
-)
-
-(define-private (update-reputation-submission (address principal))
-    (let ((current-rep (default-to 
-            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
-            (map-get? reputation-scores { address: address }))))
-        (map-set reputation-scores
-            { address: address }
-            (merge current-rep 
-                { 
-                    score: (+ (get score current-rep) u10),
-                    proposals-submitted: (+ (get proposals-submitted current-rep) u1),
-                    last-activity-block: stacks-block-height 
-                }
-            )
-        )
-    )
-)
-
-(define-private (update-reputation-voting (address principal))
-    (let ((current-rep (default-to 
-            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
-            (map-get? reputation-scores { address: address }))))
-        (map-set reputation-scores
-            { address: address }
-            (merge current-rep 
-                { 
-                    score: (+ (get score current-rep) u5),
-                    votes-cast: (+ (get votes-cast current-rep) u1),
-                    last-activity-block: stacks-block-height 
-                }
-            )
-        )
-    )
-)
-
-(define-private (update-reputation-success (address principal))
-    (let ((current-rep (default-to 
-            { score: u0, proposals-submitted: u0, proposals-passed: u0, votes-cast: u0, last-activity-block: u0 }
-            (map-get? reputation-scores { address: address }))))
-        (map-set reputation-scores
-            { address: address }
-            (merge current-rep 
-                { 
-                    score: (+ (get score current-rep) u50),
-                    proposals-passed: (+ (get proposals-passed current-rep) u1),
-                    last-activity-block: stacks-block-height 
-                }
-            )
-        )
+        (var-set total-comments new-id)
+        (ok new-id)
     )
 )

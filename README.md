@@ -59,34 +59,25 @@ Pull requests welcome! Please read CONTRIBUTING.md first.
 ## 📜 License
 
 MIT
+
+## 💬 Proposal Comments System
+
+The platform now includes a proposal comments feature that allows stakeholders to engage in discussions around budget proposals. This enhances transparency and community involvement by enabling:
+
+- **Stakeholder Discussions**: Verified stakeholders can leave comments on any active proposal
+- **Timestamped Records**: All comments are recorded with block timestamps for auditability
+- **Comment Retrieval**: Easy access to comment history via read-only functions
+
+### Usage
+
+#### Submit a Comment
+```clarity
+(contract-call? .civic-dao submit-comment u1 "This proposal needs more details on implementation timeline")
 ```
 
-Git commit message:
-```
-feat: Implement CivicDAO smart contract with core governance features
-```
-
-PR Title:
-```
-✨ Add CivicDAO Smart Contract MVP
+#### Retrieve a Comment
+```clarity
+(contract-call? .civic-dao get-comment u1)
 ```
 
-PR Description:
-```
-This PR introduces the initial implementation of CivicDAO, a decentralized governance platform for local communities.
-
-Key additions:
-- Stakeholder registration system
-- Proposal submission and voting
-- Milestone tracking
-- Vote weight calculation
-- Core governance functions
-
-The implementation focuses on essential features while maintaining extensibility for future enhancements.
-
-Testing completed:
-- Contract deployment
-- Basic function calls
-- State transitions
-- Error handling
-
+This feature promotes informed decision-making and fosters a more engaged community governance process.
