@@ -8,6 +8,8 @@
 (define-constant ERR-REPUTATION-TOO-LOW (err u106))
 (define-constant REPUTATION_DECAY_RATE u1)
 (define-constant REPUTATION_DECAY_PERIOD u1000)
+(define-constant EMERGENCY_VOTING_PERIOD u24)
+(define-constant EMERGENCY_QUORUM_THRESHOLD u750)
 
 ;; Define data variables
 (define-data-var total-proposals uint u0)
@@ -70,6 +72,21 @@
      { delegator: principal }
      { delegate: principal }
  )
+(define-map emergency-proposals
+    { proposal-id: uint }
+    {
+        title: (string-ascii 100),
+        description: (string-ascii 500),
+        amount: uint,
+        proposer: principal,
+        start-block: uint,
+        end-block: uint,
+        status: (string-ascii 20),
+        yes-votes: uint,
+        no-votes: uint,
+        emergency-reason: (string-ascii 200)
+    }
+)
 
 (define-data-var total-comments uint u0)
 
@@ -126,6 +143,10 @@
 
 (define-read-only (get-comment (comment-id uint))
     (map-get? comments { comment-id: comment-id })
+)
+
+(define-read-only (get-emergency-proposal (proposal-id uint))
+    (map-get? emergency-proposals { proposal-id: proposal-id })
 )
 
 ;; Private functions
@@ -207,6 +228,37 @@
                     last-activity-block: stacks-block-height
                 }
             )
+        )
+    )
+)
+
+(define-private (is-active-emergency-proposal (proposal-id uint))
+    (let ((proposal (unwrap! (get-emergency-proposal proposal-id) false)))
+        (and
+            (is-eq (get status proposal) "active")
+            (<= stacks-block-height (get end-block proposal))
+        )
+    )
+)
+
+(define-private (has-voted-emergency (proposal-id uint) (voter principal))
+    (is-some (map-get? votes { proposal-id: proposal-id, voter: voter }))
+)
+
+(define-private (add-emergency-yes-votes (proposal-id uint) (amount uint))
+    (let ((proposal (unwrap! (get-emergency-proposal proposal-id) false)))
+        (map-set emergency-proposals
+            { proposal-id: proposal-id }
+            (merge proposal { yes-votes: (+ (get yes-votes proposal) amount) })
+        )
+    )
+)
+
+(define-private (add-emergency-no-votes (proposal-id uint) (amount uint))
+    (let ((proposal (unwrap! (get-emergency-proposal proposal-id) false)))
+        (map-set emergency-proposals
+            { proposal-id: proposal-id }
+            (merge proposal { no-votes: (+ (get no-votes proposal) amount) })
         )
     )
 )
@@ -410,5 +462,76 @@
         )
         (var-set total-comments new-id)
         (ok new-id)
+    )
+)
+
+(define-public (submit-emergency-proposal (title (string-ascii 100)) (description (string-ascii 500)) (amount uint) (emergency-reason (string-ascii 200)))
+    (let
+        ((caller tx-sender)
+         (new-id (+ (var-get total-proposals) u1))
+         (start-block stacks-block-height)
+         (end-block (+ stacks-block-height EMERGENCY_VOTING_PERIOD)))
+        (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (asserts! (>= (get-reputation-score caller) u200) ERR-REPUTATION-TOO-LOW)
+        (map-set emergency-proposals
+            { proposal-id: new-id }
+            {
+                title: title,
+                description: description,
+                amount: amount,
+                proposer: caller,
+                start-block: start-block,
+                end-block: end-block,
+                status: "active",
+                yes-votes: u0,
+                no-votes: u0,
+                emergency-reason: emergency-reason
+            }
+        )
+        (update-reputation-submission caller)
+        (var-set total-proposals new-id)
+        (ok new-id)
+    )
+)
+
+(define-public (vote-emergency (proposal-id uint) (vote-value bool))
+    (let
+        ((caller tx-sender)
+         (proposal (unwrap! (get-emergency-proposal proposal-id) ERR-PROPOSAL-NOT-FOUND))
+         (voter-power (unwrap! (get-voting-power caller) ERR-NOT-AUTHORIZED)))
+        (asserts! (is-active-emergency-proposal proposal-id) ERR-PROPOSAL-EXPIRED)
+        (asserts! (not (has-voted-emergency proposal-id caller)) ERR-ALREADY-VOTED)
+        (map-set votes
+            { proposal-id: proposal-id, voter: caller }
+            { vote: vote-value }
+        )
+        (if vote-value
+            (add-emergency-yes-votes proposal-id voter-power)
+            (add-emergency-no-votes proposal-id voter-power)
+        )
+        (update-reputation-voting caller)
+        (ok true)
+    )
+)
+
+(define-public (finalize-emergency-proposal (proposal-id uint))
+    (let
+        ((caller tx-sender)
+         (proposal (unwrap! (get-emergency-proposal proposal-id) ERR-PROPOSAL-NOT-FOUND)))
+        (asserts! (is-stakeholder caller) ERR-NOT-AUTHORIZED)
+        (asserts! (> stacks-block-height (get end-block proposal)) ERR-PROPOSAL-EXPIRED)
+        (let ((total-votes (+ (get yes-votes proposal) (get no-votes proposal)))
+              (passed (and (> (get yes-votes proposal) (get no-votes proposal))
+                           (>= (* (get yes-votes proposal) u1000) (* total-votes EMERGENCY_QUORUM_THRESHOLD)))))
+            (map-set emergency-proposals
+                { proposal-id: proposal-id }
+                (merge proposal { status: (if passed "passed" "rejected") })
+            )
+            (if passed
+                (update-reputation-success (get proposer proposal))
+                true
+            )
+            (ok passed)
+        )
     )
 )

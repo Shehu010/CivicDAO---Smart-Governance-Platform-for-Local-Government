@@ -51,6 +51,10 @@ A decentralized civic governance platform enabling transparent budget allocation
 - `submit-proposal`: Submit new budget proposal
 - `vote`: Cast vote on active proposal
 - `complete-milestone`: Mark project milestone as complete
+- `submit-emergency-proposal`: Submit urgent proposal requiring expedited voting
+- `vote-emergency`: Cast vote on emergency proposal
+- `finalize-emergency-proposal`: Finalize emergency proposal after voting period
+- `get-emergency-proposal`: Retrieve emergency proposal details
 
 ## 🤝 Contributing
 
@@ -81,3 +85,37 @@ The platform now includes a proposal comments feature that allows stakeholders t
 ```
 
 This feature promotes informed decision-making and fosters a more engaged community governance process.
+
+## 🚨 Emergency Proposal System
+
+The platform now supports emergency proposals for urgent civic matters requiring expedited decision-making. This feature enables rapid response to critical situations while maintaining democratic principles.
+
+- **Accelerated Voting**: Emergency proposals have a shortened 24-block voting period compared to standard proposals
+- **Higher Quorum Requirements**: Emergency proposals require 75% quorum threshold for approval
+- **Reputation Threshold**: Proposers must have a minimum reputation score of 200 to submit emergency proposals
+- **Emergency Justification**: All emergency proposals must include a detailed reason explaining the urgency
+- **Separate Tracking**: Emergency proposals are stored in a dedicated map for clear distinction and management
+
+### Usage
+
+#### Submit an Emergency Proposal
+```clarity
+(contract-call? .civic-dao submit-emergency-proposal "Emergency Road Repair" "Bridge collapse blocking main route" u5000 "Immediate safety hazard requiring urgent intervention")
+```
+
+#### Vote on Emergency Proposal
+```clarity
+(contract-call? .civic-dao vote-emergency u1 true)
+```
+
+#### Finalize Emergency Proposal
+```clarity
+(contract-call? .civic-dao finalize-emergency-proposal u1)
+```
+
+#### Retrieve Emergency Proposal
+```clarity
+(contract-call? .civic-dao get-emergency-proposal u1)
+```
+
+This enhancement ensures the DAO can respond swiftly to time-sensitive issues without compromising governance integrity.
