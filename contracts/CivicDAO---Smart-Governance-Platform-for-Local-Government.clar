@@ -535,3 +535,18 @@
         )
     )
 )
+
+(define-public (revise-proposal (proposal-id uint) (new-title (string-ascii 100)) (new-description (string-ascii 500)) (new-amount uint))
+    (let
+        ((caller tx-sender)
+         (proposal (unwrap! (get-proposal proposal-id) ERR-PROPOSAL-NOT-FOUND)))
+        (asserts! (is-eq caller (get proposer proposal)) ERR-NOT-AUTHORIZED)
+        (asserts! (is-eq (get status proposal) "active") ERR-PROPOSAL-EXPIRED)
+        (asserts! (is-eq (+ (get yes-votes proposal) (get no-votes proposal)) u0) ERR-ALREADY-VOTED)
+        (map-set proposals
+            { proposal-id: proposal-id }
+            (merge proposal { title: new-title, description: new-description, amount: new-amount })
+        )
+        (ok true)
+    )
+)

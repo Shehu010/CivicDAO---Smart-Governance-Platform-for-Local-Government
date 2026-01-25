@@ -51,6 +51,7 @@ A decentralized civic governance platform enabling transparent budget allocation
 - `submit-proposal`: Submit new budget proposal
 - `vote`: Cast vote on active proposal
 - `complete-milestone`: Mark project milestone as complete
+- `revise-proposal`: Allow proposers to update proposal details before voting starts
 - `submit-emergency-proposal`: Submit urgent proposal requiring expedited voting
 - `vote-emergency`: Cast vote on emergency proposal
 - `finalize-emergency-proposal`: Finalize emergency proposal after voting period
@@ -119,3 +120,20 @@ The platform now supports emergency proposals for urgent civic matters requiring
 ```
 
 This enhancement ensures the DAO can respond swiftly to time-sensitive issues without compromising governance integrity.
+
+## 🔄 Proposal Revision Mechanism
+
+The platform now supports proposal revisions, allowing proposers to update proposal details before voting begins. This feature improves proposal quality and reduces the need for resubmissions.
+
+- **Pre-Voting Modifications**: Proposers can edit title, description, and amount while the proposal is active and no votes have been cast
+- **Security Measures**: Only the original proposer can make revisions, and changes are blocked once voting starts
+- **Seamless Integration**: Revisions maintain proposal integrity and do not affect existing functionality
+
+### Usage
+
+#### Revise a Proposal
+```clarity
+(contract-call? .civic-dao revise-proposal u1 "Updated Road Repair" "Fix potholes and improve drainage on Main St" u1200)
+```
+
+This feature enhances the flexibility of the governance process, enabling more accurate and responsive proposal management.
